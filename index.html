@@ -201,6 +201,11 @@ button.calendar-row{width:100%;text-align:left}
 <dialog id="editor" aria-labelledby="heading">
 <form id="form">
 <h2 id="heading">Tambah kelas</h2><p id="editorLevel"></p>
+<label id="editorLevelChoice" hidden>Tingkatan <select id="sessionLevel">
+<option value="1">Tingkatan 1 · TnD</option>
+<option value="2">Tingkatan 2 · RBT</option>
+<option value="3">Tingkatan 3 · RBT</option>
+</select></label>
 <div class="pair" id="scheduleFields"><label>Kelas<select name="group" required><option value="">Pilih kelas</option><optgroup label="Tingkatan 1"><option>1 Ibnu Sina</option><option>1 Ibnu Rusyd</option><option>1 Ibnu Khaldun</option><option>1 Ibnu Qayyim</option><option>1 Ibnu Batuta</option></optgroup><optgroup label="Tingkatan 2"><option>2 Ibnu Sina</option><option>2 Ibnu Rusyd</option><option>2 Ibnu Khaldun</option><option>2 Ibnu Qayyim</option><option>2 Ibnu Batuta</option></optgroup><optgroup label="Tingkatan 3"><option>3 Ibnu Sina</option><option>3 Ibnu Rusyd</option><option>3 Ibnu Khaldun</option><option>3 Ibnu Qayyim</option><option>3 Ibnu Batuta</option></optgroup></select></label><details id="sessionHours" class="session-hours">
 <summary id="hoursSummary">Waktu belum diisi</summary>
 <div class="pair"><label>Waktu mula<input name="time" type="time" required></label><label>Waktu tamat<input name="endTime" type="time" required></label></div>
@@ -579,19 +584,7 @@ for (const name of ['time', 'endTime']) {
     updateHours(false);
   });
 }
-function openEditor(row, preparingMaterial = false, source) {
-  if (!preparingMaterial && !date.reportValidity()) return;
-  if (bankDialog.open) bankDialog.close();
-  selectedDate = date.value;
-  editing = row;
-  materialMode = preparingMaterial;
-  form.reset();
-  form.elements.rph.value = "";
-  $('error').textContent = '';
-  $('scheduleFields').hidden = materialMode;
-  $('repeatLabel').hidden = materialMode || Boolean(row) || !selectedDate.startsWith('2027-');
-  form.elements.repeat.disabled = $('repeatLabel').hidden;
-  const level = levelFor(row || source || {}) || rptForm.value;
+function setEditorLevel(level) {
   editor.dataset.level = level;
   $('editorLevel').textContent = 'Tingkatan ' + level;
   const group = form.elements.group;
@@ -606,6 +599,37 @@ function openEditor(row, preparingMaterial = false, source) {
     const week = rptPlans[level].weeks.find(week => week.days.includes(selectedDate));
     if (week && week.sp && week.w < 37) selectTopic(week.topic);
   }
+  const levelMaterials = materials.filter(material => levelFor(material) === level);
+  $('materialPicker').hidden = materialMode || levelMaterials.length === 0;
+  const picker = $('materialChoice');
+  picker.replaceChildren(new Option('Pilih tajuk', ''));
+  for (const material of levelMaterials) picker.add(new Option(topicLabel(material), material.id));
+}
+$('sessionLevel').onchange = event => {
+  if (materialMode || editing) return;
+  setEditorLevel(event.target.value);
+  for (const [field] of links) form.elements[field].value = '';
+  $('error').textContent = '';
+  updateMatchHint();
+};
+function openEditor(row, preparingMaterial = false, source) {
+  if (!preparingMaterial && !date.reportValidity()) return;
+  if (bankDialog.open) bankDialog.close();
+  selectedDate = date.value;
+  editing = row;
+  materialMode = preparingMaterial;
+  form.reset();
+  form.elements.rph.value = "";
+  $('error').textContent = '';
+  $('scheduleFields').hidden = materialMode;
+  $('repeatLabel').hidden = materialMode || Boolean(row) || !selectedDate.startsWith('2027-');
+  form.elements.repeat.disabled = $('repeatLabel').hidden;
+  const level = levelFor(row || source || {}) || rptForm.value;
+  const canChooseLevel = !materialMode && !row;
+  $('editorLevelChoice').hidden = !canChooseLevel;
+  $('editorLevel').hidden = canChooseLevel;
+  $('sessionLevel').value = level;
+  setEditorLevel(level);
   form.elements.group.disabled = materialMode;
   for (const name of ['time', 'endTime', 'students']) {
     form.elements[name].disabled = materialMode;
@@ -616,11 +640,7 @@ function openEditor(row, preparingMaterial = false, source) {
     : (row ? 'Ubah kelas' : 'Tambah kelas');
   $('remove').hidden = !row;
   $('remove').textContent = materialMode ? 'Padam bahan' : 'Padam kelas';
-  const levelMaterials = materials.filter(material => levelFor(material) === level);
-  $('materialPicker').hidden = materialMode || levelMaterials.length === 0;
   const picker = $('materialChoice');
-  picker.replaceChildren(new Option('Pilih tajuk', ''));
-  for (const material of levelMaterials) picker.add(new Option(topicLabel(material), material.id));
   if (source) picker.value = source.id;
   if (row || source) fillMaterial(row || source);
   if (row && !materialMode) {
