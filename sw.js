@@ -1,13 +1,13 @@
 const cachePrefix = 'belajar-pdpc-';
 const scope = self.registration.scope;
 const scopedPrefix = cachePrefix + scope + ':';
-const cacheName = scopedPrefix + 'belajar-pdpc-eaab43ef80';
+const cacheName = scopedPrefix + 'belajar-pdpc-ba2233be8f';
 const shell = new URL('index.html', scope).href;
 const assets = ['index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png',
   'icon-maskable.png', 'apple-touch-icon.png'].map(path => new URL(path, scope).href);
 
 self.addEventListener('install', event => {
-  event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(assets)));
+  event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(assets)).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', event => {
