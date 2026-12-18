@@ -613,8 +613,14 @@ function showBank() {
   renderBank(entries);
   if (!bankDialog.open) bankDialog.showModal();
 }
-bankSearch.oninput = () => renderBank();
-bankChapter.onchange = () => renderBank();
+bankSearch.oninput = () => {
+  bankChapter.value = '';
+  renderBank();
+};
+bankChapter.onchange = () => {
+  bankSearch.value = '';
+  renderBank();
+};
 function timeIssue(time, endTime, day = selectedDate, excludedId = editing?.id) {
   if (!time || !endTime) return 'Isi waktu mula dan waktu tamat.';
   if (endTime <= time) return 'Waktu tamat mesti selepas waktu mula.';
