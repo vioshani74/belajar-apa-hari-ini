@@ -1,7 +1,7 @@
 const cachePrefix = 'belajar-pdpc-';
 const scope = self.registration.scope;
 const scopedPrefix = cachePrefix + scope + ':';
-const cacheName = scopedPrefix + 'belajar-pdpc-d0aac54a97';
+const cacheName = scopedPrefix + 'belajar-pdpc-406329484a';
 const shell = new URL('index.html', scope).href;
 const assets = ['index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png',
   'icon-maskable.png', 'apple-touch-icon.png'].map(path => new URL(path, scope).href);
