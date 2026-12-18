@@ -196,6 +196,21 @@ button.calendar-row{width:100%;text-align:left}
 <p id="bankCount" role="status"></p>
 <p id="bankEmpty">Tambah tajuk dan pautan sekarang. Kelas serta waktu boleh diisi kemudian.</p>
 <div id="bankList"></div>
+<div class="actions">
+<button type="button" id="exportBank">Eksport Bank Bahan</button>
+<button type="button" id="importBank">Import Bank Bahan</button>
+<input type="file" id="bankFile" accept=".json,application/json" hidden>
+</div>
+<p id="bankTransferStatus" role="status" hidden></p>
+<details class="session-hours" id="cloudSettings">
+<summary>Google Sheets</summary>
+<form id="bankCloudForm">
+<label>Pautan Web App<input id="cloudEndpoint" type="url" placeholder="https://script.google.com/macros/s/…/exec" required></label>
+<label>Kod sambungan<input id="cloudCode" type="password" autocomplete="off" required></label>
+<div class="actions"><button type="submit" class="primary">Sambung</button><button id="cloudRefresh" type="button" hidden>Segar semula</button></div>
+</form>
+</details>
+<p id="bankCloudStatus" role="status" hidden></p>
 <div class="actions"><button id="newMaterial" class="primary">+ Tambah bahan</button><button id="closeBank">Tutup</button></div>
 </dialog>
 <dialog id="postponeDialog" aria-labelledby="postponeTitle">
@@ -621,6 +636,185 @@ bankChapter.onchange = () => {
   bankSearch.value = '';
   renderBank();
 };
+const bankFile = $('bankFile');
+const bankFields = links.map(([field]) => field);
+function materialForTransfer(item) {
+  if (!item || typeof item !== 'object' || typeof item.topic !== 'string' || !item.topic.trim()) return null;
+  const level = String(levelFor(item));
+  if (!/^[123]$/.test(level)) return null;
+  const material = {
+    level, topic: item.topic.trim(),
+    subtopic: typeof item.subtopic === 'string' && item.subtopic.trim() ? item.subtopic.trim() : 'Seluruh bab / projek'
+  };
+  for (const field of bankFields) {
+    const value = typeof item[field] === 'string' ? item[field].trim() : '';
+    if (value && !/^https?:\/\//i.test(value)) return null;
+    material[field] = value;
+  }
+  return material;
+}
+function bankTransferMessage(message) {
+  const status = $('bankTransferStatus');
+  status.textContent = message;
+  status.hidden = false;
+}
+$('exportBank').onclick = () => {
+  const exported = materials.map(materialForTransfer).filter(Boolean);
+  if (!exported.length) {
+    bankTransferMessage('Tiada bahan untuk dieksport.');
+    return;
+  }
+  const file = new Blob([JSON.stringify({format: 'caknie-bank-bahan-v1', materials: exported}, null, 2)],
+    {type: 'application/json'});
+  const url = URL.createObjectURL(file);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'Bank_Bahan_Caknie.json';
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+  bankTransferMessage(exported.length + ' bahan dieksport daripada semua tingkatan.');
+};
+$('importBank').onclick = () => bankFile.click();
+bankFile.onchange = async () => {
+  const file = bankFile.files[0];
+  bankFile.value = '';
+  if (!file) return;
+  let entries;
+  try {
+    const backup = JSON.parse(await file.text());
+    if (backup?.format !== 'caknie-bank-bahan-v1' || !Array.isArray(backup.materials)) throw Error();
+    entries = backup.materials.map(materialForTransfer);
+    if (entries.includes(null)) throw Error();
+  } catch {
+    bankTransferMessage('Fail tidak sah. Pilih fail JSON daripada Eksport Bank Bahan.');
+    return;
+  }
+  const known = new Set(materials.map(materialForTransfer).filter(Boolean).map(item => JSON.stringify(item)));
+  const added = [];
+  for (const entry of entries) {
+    const signature = JSON.stringify(entry);
+    if (known.has(signature)) continue;
+    known.add(signature);
+    added.push({...entry, id: 'bank-' + crypto.randomUUID()});
+  }
+  if (added.length) {
+    const updated = [...materials, ...added];
+    try { await persistBank(updated); }
+    catch (error) { bankTransferMessage('Import gagal disimpan. ' + error.message); return; }
+    bankSearch.value = '';
+    bankChapter.value = '';
+    render(selectedClass?.id);
+    showBank();
+  }
+  bankTransferMessage(added.length + ' bahan ditambah. ' + (entries.length - added.length) + ' bahan sepadan dilangkau.');
+};
+const cloudKey = 'caknie-bank-cloud-v1';
+let cloudConfig, cloudVersion, cloudBusy = false;
+try { cloudConfig = JSON.parse(localStorage.getItem(cloudKey) || 'null'); } catch {}
+const cloudForm = $('bankCloudForm');
+if (cloudConfig) {
+  $('cloudEndpoint').value = cloudConfig.url;
+  $('cloudCode').value = cloudConfig.key;
+  $('cloudRefresh').hidden = false;
+}
+function cloudStatus(message) {
+  const status = $('bankCloudStatus');
+  status.textContent = message;
+  status.hidden = !message;
+}
+async function cloudRequest(config, action, payload = {}) {
+  const response = await fetch(config.url, {
+    method: 'POST', headers: {'Content-Type': 'text/plain;charset=utf-8'},
+    body: JSON.stringify({action, key: config.key, ...payload}),
+    signal: AbortSignal.timeout(15000)
+  });
+  if (!response.ok) throw Error('Google Sheets tidak dapat dicapai.');
+  return response.json();
+}
+function acceptCloud(reply) {
+  cloudVersion = reply.version;
+  materials = reply.rows;
+  try { localStorage.setItem(bankKey, JSON.stringify(materials)); } catch {}
+}
+async function refreshCloudBank() {
+  if (!cloudConfig || cloudBusy) return;
+  cloudBusy = true;
+  cloudStatus('Menyemak Google Sheets…');
+  try {
+    const reply = await cloudRequest(cloudConfig, 'read');
+    if (!reply.ok) throw Error(reply.error);
+    acceptCloud(reply);
+    render(selectedClass?.id);
+    if (bankDialog.open) showBank();
+    cloudStatus('Bank Bahan disegerakkan dengan Google Sheets.');
+  } catch {
+    cloudStatus('Google Sheets belum dapat dicapai. Bahan terakhir pada peranti ini masih boleh dibuka.');
+  } finally { cloudBusy = false; }
+}
+$('cloudRefresh').onclick = refreshCloudBank;
+cloudForm.onsubmit = async event => {
+  event.preventDefault();
+  if (cloudBusy) return;
+  const config = {url: $('cloudEndpoint').value.trim(), key: $('cloudCode').value.trim()};
+  if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(config.url)) {
+    cloudStatus('Masukkan pautan Web App Apps Script yang berakhir dengan /exec.');
+    return;
+  }
+  cloudBusy = true;
+  cloudStatus('Menyambung dan memadankan bahan…');
+  try {
+    let reply = await cloudRequest(config, 'read');
+    if (!reply.ok) throw Error(reply.error);
+    const ids = new Set(reply.rows.map(row => row.id));
+    const keys = new Set(reply.rows.map(row => JSON.stringify(materialForTransfer(row))));
+    const added = [];
+    for (const row of materials) {
+      const item = materialForTransfer(row);
+      if (!item || ids.has(row.id)) continue;
+      const signature = JSON.stringify(item);
+      if (keys.has(signature)) continue;
+      keys.add(signature);
+      added.push({...item, id: row.id || crypto.randomUUID()});
+    }
+    if (added.length) {
+      reply = await cloudRequest(config, 'write', {version: reply.version, rows: [...reply.rows, ...added]});
+      if (!reply.ok) throw Error(reply.error || 'Bank Bahan berubah pada peranti lain. Tekan Sambung sekali lagi.');
+    }
+    localStorage.setItem(cloudKey, JSON.stringify(config));
+    cloudConfig = config;
+    acceptCloud(reply);
+    $('cloudRefresh').hidden = false;
+    $('cloudSettings').open = false;
+    render(selectedClass?.id);
+    showBank();
+    cloudStatus('Sambungan berjaya. ' + materials.length + ' bahan tersedia.');
+  } catch (error) {
+    cloudStatus(error.message === 'Failed to fetch' ? 'Web App tidak dapat dicapai. Semak pautan dan tetapan deployment.' : error.message);
+  } finally { cloudBusy = false; }
+};
+async function persistBank(updated) {
+  if (!cloudConfig) {
+    localStorage.setItem(bankKey, JSON.stringify(updated));
+    materials = updated;
+    return;
+  }
+  if (cloudBusy) throw Error('Penyegerakan sedang berjalan. Cuba lagi sebentar.');
+  if (!cloudVersion) throw Error('Buka Bank Bahan dan segar semula sambungan Google Sheets dahulu.');
+  cloudBusy = true;
+  try {
+    const rows = updated.map(row => ({...materialForTransfer(row),id:row.id}));
+    const reply = await cloudRequest(cloudConfig, 'write', {version: cloudVersion, rows});
+    if (reply.conflict) {
+      acceptCloud(reply);
+      cloudVersion = undefined;
+      throw Error('Bank Bahan berubah pada peranti lain. Buka semula rekod dan gunakan salinan terkini sebelum menyimpan.');
+    }
+    if (!reply.ok) throw Error(reply.error);
+    acceptCloud(reply);
+  } finally { cloudBusy = false; }
+}
 function timeIssue(time, endTime, day = selectedDate, excludedId = editing?.id) {
   if (!time || !endTime) return 'Isi waktu mula dan waktu tamat.';
   if (endTime <= time) return 'Waktu tamat mesti selepas waktu mula.';
@@ -737,12 +931,16 @@ $('materialChoice').onchange = event => {
   if (selected) fillMaterial(selected);
   updateMatchHint();
 };
-function save(updated, focusId) {
-  try { localStorage.setItem(materialMode ? bankKey : key, JSON.stringify(updated)); }
-  catch { $('error').textContent = 'Rekod tidak dapat disimpan pada pelayar ini.'; return; }
+async function save(updated, focusId) {
+  try {
+    if (materialMode) await persistBank(updated);
+    else localStorage.setItem(key, JSON.stringify(updated));
+  } catch (error) {
+    $('error').textContent = materialMode ? 'Bahan belum disimpan. ' + error.message : 'Rekod tidak dapat disimpan pada pelayar ini.';
+    return;
+  }
   editor.close();
   if (materialMode) {
-    materials = updated;
     render(selectedClass?.id);
     showBank();
   } else {
@@ -830,7 +1028,7 @@ $('quickMaterial').onclick = () => {
   $('addMenu').open = false;
   openEditor(undefined, true);
 };
-$('bank').onclick = showBank;
+$('bank').onclick = () => { showBank(); refreshCloudBank(); };
 $('newMaterial').onclick = () => openEditor(undefined, true);
 $('closeBank').onclick = () => bankDialog.close();
 $('cancel').onclick = () => {
@@ -1153,6 +1351,7 @@ render();
 renderRPT();
 showScheduleUpdate();
 setInterval(refreshAttendanceAvailability, 15000);
+if (cloudConfig) refreshCloudBank();
 $('empty').append(attendanceEditor({students: '20', absent: '2', absentNames: 'Aina, Amir'}, true));
 </script>
 </html>
