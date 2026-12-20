@@ -237,6 +237,24 @@ button.calendar-row{width:100%;text-align:left}
 <div class="actions"><button class="primary" id="postponeSubmit">Simpan</button><button type="button" id="closePostpone">Tutup</button></div>
 </form>
 </dialog>
+<dialog id="erphDialog" aria-labelledby="erphTitle">
+<form id="erphForm">
+<h2 id="erphTitle">Butiran eRPH</h2>
+<p>SMK Long Ghafar 2 · Norhanita bt Mohd Kamel</p>
+<dl id="erphSession"></dl>
+<details class="session-hours" id="erphReuse">
+<summary>Salin rancangan kelas lain</summary>
+<label>Kelas sumber<select id="erphSource"></select></label>
+<p id="erphSourceEmpty" hidden>Tiada rancangan disimpan untuk tajuk dan tingkatan ini.</p>
+<button id="applyErphSource" type="button">Guna rancangan ini</button>
+</details>
+<div id="erphFields"></div>
+<details class="session-hours"><summary>Semakan penyelia</summary><div id="erphReviewFields"></div></details>
+<p id="erphStatus" role="status" hidden></p>
+<label id="erphCopyFallback" hidden>Teks eRPH untuk disalin secara manual<textarea id="erphCopyText" rows="8" readonly style="width:100%;font:inherit"></textarea></label>
+<div class="actions"><button class="primary" type="submit">Simpan butiran</button><button id="copyErph" type="button">Salin butiran eRPH</button><button id="closeErph" type="button">Tutup</button></div>
+</form>
+</dialog>
 <dialog id="editor" aria-labelledby="heading">
 <form id="form">
 <h2 id="heading">Tambah kelas</h2><p id="editorLevel"></p>
@@ -254,7 +272,9 @@ button.calendar-row{width:100%;text-align:left}
 <label>Bab / Projek<select name="topic" required></select></label>
 <label>Subtajuk<select name="subtopic" required></select></label>
 <input name="rph" type="hidden">
+<label>Nama slaid<input name="slidesName" type="text"></label>
 <label>Pautan slaid<input name="slides" type="url" placeholder="https://…"></label>
+<label>Nama video<input name="videoName" type="text"></label>
 <label>Pautan video<input name="video" type="url" placeholder="https://…"></label>
 <label>Nama latihan<input name="workName" type="text" placeholder="Contoh: RBT T2 – Gear dan Takal – Aras Rendah 1"></label>
 <label>Pautan latihan<input name="work" type="url" placeholder="https://…"></label>
@@ -294,6 +314,182 @@ try { materials = JSON.parse(localStorage.getItem(bankKey) || '[]'); }
 catch { $('status').textContent = 'Bank Bahan tersimpan tidak dapat dibaca.'; }
 let editing, selectedDate, materialMode, selectedClass, liftedClassId, active = 0;
 const links = [['rph','eRPH'],['slides','Slaid'],['video','Video'],['work','Latihan']];
+const materialNames = {slides: 'slidesName', video: 'videoName', work: 'workName'};
+const materialNameFields = Object.values(materialNames);
+const erphDialog = $('erphDialog');
+const erphForm = $('erphForm');
+const erphStatus = $('erphStatus');
+let erphSessionId;
+const erphFields = [
+  ['theme', 'Tajuk / Tema', 'text'],
+  ['contentStandard', 'Standard Kandungan', 'textarea'],
+  ['learningStandard', 'Standard Pembelajaran', 'textarea'],
+  ['objectiveCount', 'Bilangan aras objektif', 'select'],
+  ['objectiveLow', 'Objektif · Aras Rendah', 'textarea'],
+  ['objectiveMid', 'Objektif · Aras Sederhana', 'textarea'],
+  ['objectiveHigh', 'Objektif · Aras Tinggi', 'textarea'],
+  ['activities', 'Aktiviti', 'textarea'],
+  ['strategy', 'Strategi', 'textarea'],
+  ['reflection', 'Refleksi', 'textarea'],
+  ['notes', 'Catatan', 'textarea']
+];
+const erphReviewFields = [
+  ['reviewer', 'Disemak oleh', 'text'],
+  ['reviewNotes', 'Catatan penyelia', 'textarea'],
+  ['reviewDate', 'Tarikh semakan', 'date'],
+  ['signature', 'Tandatangan penyelia · rujukan', 'text']
+];
+for (const [id, fields] of [['erphFields', erphFields], ['erphReviewFields', erphReviewFields]]) {
+  for (const [name, caption, type] of fields) {
+    const label = document.createElement('label');
+    label.textContent = caption;
+    const input = document.createElement(['textarea', 'select'].includes(type) ? type : 'input');
+    if (type === 'textarea') {
+      input.rows = 2;
+      input.style.cssText = 'display:block;width:100%;box-sizing:border-box;font:inherit;padding:.55rem;border:1px solid #8f9daf;border-radius:.5rem;resize:vertical';
+    } else if (type === 'select') {
+      for (const count of [1, 2, 3]) input.add(new Option(count + ' aras', count));
+    } else input.type = type;
+    input.name = name;
+    label.append(input);
+    $(id).append(label);
+  }
+}
+const erphDateFormat = new Intl.DateTimeFormat('ms-MY', {dateStyle: 'full', timeZone: 'UTC'});
+function erphReference(row) {
+  const level = levelFor(row);
+  const lessonDate = row.date ? asDate(row.date) : null;
+  const week = rptPlans[level]?.weeks.find(entry => dateInWeek(row.date, entry));
+  const scheduledTopic = week && week.topic === row.topic && week.days.includes(row.date);
+  return {
+    details: [
+      ['Tarikh dan hari', lessonDate ? erphDateFormat.format(lessonDate) : 'Belum diisi'],
+      ['Masa', sessionTime(row) || 'Belum diisi'],
+      ['Minggu', week ? 'M' + week.w : 'Tiada minggu RPT'],
+      ['Tingkatan', level || 'Belum diisi'],
+      ['Kelas', row.group],
+      ['Mata pelajaran', level === '1' ? 'Teknologi dan Digital' : 'Reka Bentuk dan Teknologi']
+    ],
+    defaults: {theme: topicLabel(row), learningStandard: scheduledTopic ? week.sp : ''}
+  };
+}
+function defaultObjectiveCount(group = '') {
+  if (/qayyim|batt?uta/i.test(group)) return 1;
+  if (/rusyd|khaldun/i.test(group)) return 2;
+  return 3;
+}
+function showErphObjectives() {
+  const count = Number(erphForm.elements.objectiveCount.value);
+  for (const [index, name] of ['objectiveLow', 'objectiveMid', 'objectiveHigh'].entries()) {
+    erphForm.elements[name].closest('label').hidden = index >= count;
+  }
+}
+erphForm.elements.objectiveCount.onchange = showErphObjectives;
+function openErph(id) {
+  const row = records.find(item => item.id === id);
+  if (!row) return;
+  erphSessionId = row.id;
+  const {details, defaults} = erphReference(row);
+  const summary = $('erphSession');
+  summary.replaceChildren();
+  for (const [label, value] of details) {
+    const term = document.createElement('dt');
+    term.textContent = label;
+    const description = document.createElement('dd');
+    description.textContent = value;
+    summary.append(term, description);
+  }
+  erphForm.reset();
+  for (const [name] of [...erphFields, ...erphReviewFields]) {
+    erphForm.elements[name].value = row.erph?.[name] ?? defaults[name] ?? '';
+  }
+  const existingCount = row.erph?.objectiveHigh ? 3 : row.erph?.objectiveMid ? 2 : 1;
+  erphForm.elements.objectiveCount.value = row.erph?.objectiveCount ||
+    String(Math.max(defaultObjectiveCount(row.group), existingCount));
+  showErphObjectives();
+  for (const section of erphForm.querySelectorAll('details')) section.open = false;
+  const sourcePicker = $('erphSource');
+  sourcePicker.replaceChildren(new Option('Pilih kelas sumber', ''));
+  const sources = records.filter(item => item.id !== row.id && item.group !== row.group &&
+    levelFor(item) === levelFor(row) && item.topic === row.topic &&
+    erphPlanNames.some(name => item.erph?.[name]));
+  sources.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  for (const source of sources) {
+    const caption = [source.group, source.date, source.subtopic].filter(Boolean).join(' · ');
+    sourcePicker.add(new Option(caption, source.id));
+  }
+  $('erphSourceEmpty').hidden = sources.length > 0;
+  sourcePicker.disabled = sources.length === 0;
+  $('applyErphSource').disabled = true;
+  $('erphCopyFallback').hidden = true;
+  erphStatus.hidden = true;
+  erphDialog.showModal();
+}
+const erphPlanNames = ['theme', 'contentStandard', 'learningStandard',
+  'objectiveLow', 'objectiveMid', 'objectiveHigh', 'activities', 'strategy'];
+$('erphSource').onchange = event => { $('applyErphSource').disabled = !event.target.value; };
+$('applyErphSource').onclick = () => {
+  const source = records.find(row => row.id === $('erphSource').value);
+  if (!source?.erph) return;
+  for (const name of erphPlanNames) {
+    const input = erphForm.elements[name];
+    if (!input.closest('label').hidden && source.erph[name]) input.value = source.erph[name];
+  }
+  $('erphReuse').open = false;
+  erphStatus.textContent = 'Rancangan disalin. Semak butiran dan tekan Simpan butiran.';
+  erphStatus.hidden = false;
+};
+function erphCopyContents(row) {
+  const lines = ['eRancangan Pengajaran Harian', 'SMK Long Ghafar 2',
+    'Nama guru: Norhanita bt Mohd Kamel'];
+  for (const [label, value] of erphReference(row).details) {
+    if (value) lines.push(label + ': ' + value);
+  }
+  for (const [name, label] of [...erphFields, ...erphReviewFields]) {
+    const input = erphForm.elements[name];
+    if (name !== 'objectiveCount' && !input.closest('label').hidden && input.value.trim()) {
+      lines.push(label + ': ' + input.value.trim());
+    }
+  }
+  return lines.join('\n');
+}
+$('copyErph').onclick = async () => {
+  const row = records.find(item => item.id === erphSessionId);
+  if (!row) return;
+  const text = erphCopyContents(row);
+  erphStatus.hidden = false;
+  try {
+    await navigator.clipboard.writeText(text);
+    $('erphCopyFallback').hidden = true;
+    erphStatus.textContent = 'Butiran eRPH disalin.';
+  } catch {
+    const output = $('erphCopyText');
+    $('erphCopyFallback').hidden = false;
+    output.value = text;
+    output.focus();
+    output.select();
+    erphStatus.textContent = 'Salin teks eRPH yang dipilih.';
+  }
+};
+erphForm.oninput = () => { erphStatus.hidden = true; };
+$('closeErph').onclick = () => erphDialog.close();
+erphForm.onsubmit = event => {
+  event.preventDefault();
+  erphStatus.hidden = false;
+  if (!records.some(row => row.id === erphSessionId)) {
+    erphStatus.textContent = 'Kelas ini sudah tiada dalam jadual.';
+    return;
+  }
+  const erph = Object.fromEntries([...new FormData(erphForm)].map(([name, value]) => [name, value.trim()]));
+  const updated = records.map(row => row.id === erphSessionId ? {...row, erph} : row);
+  try {
+    localStorage.setItem(key, JSON.stringify(updated));
+    records = updated;
+    erphStatus.textContent = 'Butiran eRPH disimpan pada peranti ini.';
+  } catch {
+    erphStatus.textContent = 'Butiran eRPH belum dapat disimpan.';
+  }
+};
 function updateCount() {
   $('count').textContent = (active + 1) + ' / ' + track.children.length;
   $('prev').disabled = active === 0;
@@ -339,7 +535,9 @@ function sessionLinks(row) {
   const matches = matchingMaterials(row);
   const material = matches.length === 1 ? matches[0] : undefined;
   const available = Object.fromEntries(links.map(([key]) => [key, row[key] || material?.[key] || '']));
-  available.workName = row.work ? row.workName : material?.workName;
+  for (const [field, name] of Object.entries(materialNames)) {
+    available[name] = row[field] ? row[name] : material?.[name];
+  }
   return available;
 }
 const schoolClock = new Intl.DateTimeFormat('sv-SE', {
@@ -460,6 +658,11 @@ function render(focusId) {
     topic.textContent = topicLabel(row);
     const actions = document.createElement('div');
     actions.className = 'actions';
+    const erph = document.createElement('button');
+    erph.type = 'button';
+    erph.textContent = 'Butiran eRPH';
+    erph.onclick = () => openErph(row.id);
+    actions.append(erph);
     const availableLinks = sessionLinks(row);
     for (const [field,label] of links) {
       if (!/^https?:\/\//i.test(availableLinks[field])) continue;
@@ -468,9 +671,7 @@ function render(focusId) {
       link.href = availableLinks[field];
       link.target = '_blank';
       link.rel = 'noopener';
-      link.textContent = field === 'work' && availableLinks.workName
-        ? availableLinks.workName
-        : (field === 'video' ? 'Buka Video' : label);
+      link.textContent = availableLinks[materialNames[field]] || (field === 'video' ? 'Buka Video' : label);
       actions.append(link);
     }
     const edit = document.createElement('button');
@@ -554,7 +755,7 @@ function updateMatchHint() {
 form.elements.topic.onchange = event => { selectTopic(event.target.value); updateMatchHint(); };
 form.elements.subtopic.onchange = updateMatchHint;
 function fillMaterial(row) {
-  form.elements.workName.value = row.workName ?? '';
+  for (const name of materialNameFields) form.elements[name].value = row[name] ?? '';
   selectTopic(row.topic, row.subtopic || "Seluruh bab / projek");
   for (const [field] of links) {
     form.elements[field].value = row[field] ?? '';
@@ -579,7 +780,7 @@ function renderBank(entries = bankEntries()) {
   const level = rptForm.value;
   const words = bankSearch.value.trim().toLocaleLowerCase('ms-MY').split(/\s+/).filter(Boolean);
   const results = entries.filter(row => {
-    const title = [row.displayName, row.workName, row.topic, row.subtopic].join(' ').toLocaleLowerCase('ms-MY');
+    const title = [row.displayName, row.topic, row.subtopic, ...materialNameFields.map(name => row[name])].join(' ').toLocaleLowerCase('ms-MY');
     return (!bankChapter.value || row.topic === bankChapter.value) && words.every(word => title.includes(word));
   });
   $('bankLevel').textContent = 'Tingkatan ' + level;
@@ -610,7 +811,7 @@ function renderBank(entries = bankEntries()) {
       if (!/^https?:\/\//i.test(row[field])) continue;
       const link = document.createElement('a');
       link.className = 'action';
-      link.textContent = field === 'work' && row.workName ? row.workName : 'Buka ' + label;
+      link.textContent = row[materialNames[field]] || 'Buka ' + label;
       link.href = row[field];
       link.target = '_blank';
       link.rel = 'noopener';
@@ -715,7 +916,9 @@ function materialForTransfer(item) {
   if (typeof item.displayName === 'string' && item.displayName.trim()) {
     material.displayName = item.displayName.trim();
   }
-  if (typeof item.workName === 'string' && item.workName.trim()) material.workName = item.workName.trim();
+  for (const name of materialNameFields) {
+    if (typeof item[name] === 'string' && item[name].trim()) material[name] = item[name].trim();
+  }
   for (const field of bankFields) {
     const value = typeof item[field] === 'string' ? item[field].trim() : '';
     if (value && !/^https?:\/\//i.test(value)) return null;
@@ -874,7 +1077,10 @@ async function persistBank(updated) {
   if (!cloudVersion) throw Error('Buka Bank Bahan dan segar semula sambungan Google Sheets dahulu.');
   cloudBusy = true;
   try {
-    const rows = updated.map(row => ({...materialForTransfer(row), id: row.id, workName: row.workName || ''}));
+    const rows = updated.map(row => ({
+      ...materialForTransfer(row), id: row.id,
+      ...Object.fromEntries(materialNameFields.map(name => [name, row[name] || '']))
+    }));
     const reply = await cloudRequest(cloudConfig, 'write', {version: cloudVersion, rows});
     if (reply.conflict) {
       acceptCloud(reply);
@@ -939,13 +1145,17 @@ function setEditorLevel(level) {
   $('materialPicker').hidden = materialMode || levelMaterials.length === 0;
   const picker = $('materialChoice');
   picker.replaceChildren(new Option('Pilih tajuk', ''));
-  for (const material of levelMaterials) picker.add(new Option(material.workName ? topicLabel(material) + ' · ' + material.workName : (material.displayName || topicLabel(material)), material.id));
+  for (const material of levelMaterials) {
+    const label = [material.displayName || topicLabel(material), ...materialNameFields.map(name => material[name])]
+      .filter(Boolean).join(' · ');
+    picker.add(new Option(label, material.id));
+  }
 }
 $('sessionLevel').onchange = event => {
   if (materialMode || editing) return;
   setEditorLevel(event.target.value);
   for (const [field] of links) form.elements[field].value = '';
-  form.elements.workName.value = '';
+  for (const name of materialNameFields) form.elements[name].value = '';
   $('error').textContent = '';
   updateMatchHint();
 };
@@ -1005,10 +1215,11 @@ $('materialChoice').onchange = event => {
 async function save(updated, focusId) {
   try {
     if (materialMode) {
-      const workName = updated.find(row => row.id === focusId)?.workName || '';
+      const expected = updated.find(row => row.id === focusId);
       await persistBank(updated);
-      if ((materials.find(row => row.id === focusId)?.workName || '') !== workName) {
-        throw Error('Kemas kini Apps Script untuk menyimpan nama latihan di Google Sheets.');
+      const saved = materials.find(row => row.id === focusId);
+      if (materialNameFields.some(name => (saved?.[name] || '') !== (expected?.[name] || ''))) {
+        throw Error('Kemas kini Apps Script untuk menyimpan nama bahan di Google Sheets.');
       }
     }
     else localStorage.setItem(key, JSON.stringify(updated));
@@ -1081,7 +1292,8 @@ form.onsubmit = event => {
     const topic = isFirst ? row.topic : restriction.week?.topic || '';
     sessions.push(isFirst ? row : {
       ...row, id: id + '-' + dayKey, date: dayKey, topic,
-      subtopic: 'Seluruh bab / projek', absent: '', absentNames: '', rph: '', slides: '', video: '', work: ''
+      subtopic: 'Seluruh bab / projek', absent: '', absentNames: '', rph: '',
+      slides: '', slidesName: '', video: '', videoName: '', work: '', workName: ''
     });
   }
   if (!sessions.length) {
