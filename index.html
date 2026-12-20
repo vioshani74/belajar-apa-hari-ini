@@ -249,7 +249,6 @@ button.calendar-row{width:100%;text-align:left}
 <button id="applyErphSource" type="button">Guna rancangan ini</button>
 </details>
 <div id="erphFields"></div>
-<details class="session-hours"><summary>Semakan penyelia</summary><div id="erphReviewFields"></div></details>
 <p id="erphStatus" role="status" hidden></p>
 <label id="erphCopyFallback" hidden>Teks eRPH untuk disalin secara manual<textarea id="erphCopyText" rows="8" readonly style="width:100%;font:inherit"></textarea></label>
 <div class="actions"><button class="primary" type="submit">Simpan butiran</button><button id="copyErph" type="button">Salin butiran eRPH</button><button id="closeErph" type="button">Tutup</button></div>
@@ -333,13 +332,26 @@ const erphFields = [
   ['reflection', 'Refleksi', 'textarea'],
   ['notes', 'Catatan', 'textarea']
 ];
-const erphReviewFields = [
-  ['reviewer', 'Disemak oleh', 'text'],
-  ['reviewNotes', 'Catatan penyelia', 'textarea'],
-  ['reviewDate', 'Tarikh semakan', 'date'],
-  ['signature', 'Tandatangan penyelia · rujukan', 'text']
+const erphActivityOptions = [
+  'Pemerhatian gambar atau video', 'Soal jawab berpandu', 'Sumbangsaran',
+  'Padankan istilah dan fungsi', 'Label rajah', 'Demonstrasi guru dan amali murid',
+  'Perbincangan kumpulan', 'Pembentangan hasil kerja', 'Kuiz pengukuhan', 'Tiket keluar'
 ];
-for (const [id, fields] of [['erphFields', erphFields], ['erphReviewFields', erphReviewFields]]) {
+const erphStrategyOptions = [
+  'Pembelajaran berpusatkan murid', 'Pembelajaran koperatif',
+  'Pembelajaran berasaskan projek', 'Pembelajaran berasaskan masalah',
+  'Pembelajaran inkuiri', 'Demonstrasi dan amali berpandu',
+  'Pengajaran terbeza mengikut aras'
+];
+const erphChoiceLabels = {
+  contentStandard: 'Pilih cadangan SK daripada RPT',
+  learningStandard: 'Pilih SP daripada RPT',
+  activities: 'Tambah aktiviti',
+  strategy: 'Tambah strategi'
+};
+{
+  const id = 'erphFields';
+  const fields = erphFields;
   for (const [name, caption, type] of fields) {
     const label = document.createElement('label');
     label.textContent = caption;
@@ -352,7 +364,31 @@ for (const [id, fields] of [['erphFields', erphFields], ['erphReviewFields', erp
     } else input.type = type;
     input.name = name;
     label.append(input);
+    if (erphChoiceLabels[name]) {
+      const picker = document.createElement('select');
+      picker.id = 'erphChoice-' + name;
+      picker.setAttribute('aria-label', erphChoiceLabels[name]);
+      picker.onchange = () => {
+        if (!picker.value) return;
+        if (name === 'activities' || name === 'strategy') {
+          const values = input.value.split('\n').map(line => line.trim()).filter(Boolean);
+          if (!values.includes(picker.value)) input.value = [...values, picker.value].join('\n');
+        } else input.value = picker.value;
+        picker.value = '';
+      };
+      const pickerLabel = document.createElement('label');
+      pickerLabel.textContent = erphChoiceLabels[name];
+      pickerLabel.append(picker);
+      $(id).append(pickerLabel);
+    }
     $(id).append(label);
+    if (name === 'objectiveCount') {
+      const suggest = document.createElement('button');
+      suggest.id = 'suggestErphObjectives';
+      suggest.type = 'button';
+      suggest.textContent = 'Cadangkan objektif';
+      $(id).append(suggest);
+    }
   }
 }
 const erphDateFormat = new Intl.DateTimeFormat('ms-MY', {dateStyle: 'full', timeZone: 'UTC'});
@@ -373,6 +409,81 @@ function erphReference(row) {
     defaults: {theme: topicLabel(row), learningStandard: scheduledTopic ? week.sp : ''}
   };
 }
+function rptStandards(text) {
+  const heading = /^\d+\.[1-9]\d*\s+/;
+  const numbered = /^\d+\.\d+\.\d+\s+/;
+  const startsOutcome = /^(?:Mengenal pasti|Menyatakan|Menerangkan|Menjelaskan|Menghuraikan|Membanding(?:kan)?|Membuat|Membina|Melukis|Menyenaraikan|Menghasilkan|Melaksanakan|Menganalisis|Menyediakan|Mencadangkan|Menilai|Menggunakan|Mereka bentuk|Mengumpul|Merekod|Mengira|Mengukur|Menunjuk|Memilih|Merancang|Mentafsir|Menjustifikasikan|Mempersembahkan|Membangunkan|Mengesan|Memasang)\b/i;
+  const content = [];
+  const learning = [];
+  let current = '';
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (heading.test(line) || numbered.test(line) || startsOutcome.test(line)) {
+      if (current) learning.push(current);
+      current = '';
+      if (heading.test(line)) content.push(line);
+      else current = line;
+    } else if (current) current += '\n' + line;
+  }
+  if (current) learning.push(current);
+  return {content, learning};
+}
+function setErphChoices(name, values) {
+  const picker = $('erphChoice-' + name);
+  picker.replaceChildren(new Option(erphChoiceLabels[name], ''));
+  for (const value of new Set(values.filter(Boolean))) picker.add(new Option(value.replace(/\s+/g, ' '), value));
+  picker.disabled = picker.options.length === 1;
+  if (picker.disabled) picker.options[0].text = 'Tiada pilihan dalam RPT untuk tajuk ini. Taip di ruangan bawah.';
+}
+function updateErphChoices(row) {
+  const matching = rptPlans[levelFor(row)]?.weeks.filter(week => week.topic === row.topic && week.sp) || [];
+  const current = matching.filter(week => dateInWeek(row.date, week));
+  const standards = [...current, ...matching.filter(week => !current.includes(week))].map(week => rptStandards(week.sp));
+  const headings = standards.flatMap(entry => entry.content);
+  if (/^\d+\.[1-9]\d*\s+/.test(row.topic || '')) headings.unshift(row.topic);
+  setErphChoices('contentStandard', headings);
+  setErphChoices('learningStandard', standards.flatMap(entry => entry.learning));
+  setErphChoices('activities', erphActivityOptions);
+  setErphChoices('strategy', erphStrategyOptions);
+}
+function erphObjectiveSuggestions(standard, subject) {
+  const parsed = rptStandards(standard);
+  const selected = parsed.learning[0] || standard;
+  const outcome = selected.replace(/^\d+\.\d+\.\d+\s+/, '').replace(/\s+/g, ' ').trim().replace(/[.!?]+$/, '');
+  const identify = outcome.match(/^(?:mengenal pasti|menyenaraikan)\s+(.+)/i);
+  if (identify && !identify[1].includes(':')) {
+    const item = identify[1].replace(/^sekurang-kurangnya\s+\d+\s+/i, '');
+    return [
+      'Mengenal pasti sekurang-kurangnya dua contoh bagi ' + item + ' dengan bimbingan guru.',
+      'Menerangkan dua contoh bagi ' + item + ' dengan satu fakta yang betul bagi setiap contoh.',
+      'Membandingkan dua contoh bagi ' + item + ' dan memberikan satu alasan berdasarkan perbandingan itu.'
+    ];
+  }
+  return [
+    'Menyatakan sekurang-kurangnya dua perkara asas tentang ' + subject + ' dengan bimbingan guru.',
+    outcome ? outcome.charAt(0).toUpperCase() + outcome.slice(1) + ' dengan menunjukkan sekurang-kurangnya satu contoh atau hasil kerja.' :
+      'Menerangkan dua perkara tentang ' + subject + ' dengan satu contoh yang sesuai.',
+    'Menilai satu contoh atau hasil kerja berkaitan ' + subject + ' dan menyokong penilaian dengan satu alasan.'
+  ];
+}
+$('suggestErphObjectives').onclick = () => {
+  const row = records.find(item => item.id === erphSessionId);
+  if (!row) return;
+  const standard = erphForm.elements.learningStandard.value.trim();
+  const subject = row.subtopic && row.subtopic !== 'Seluruh bab / projek' ? row.subtopic : row.topic;
+  const suggestions = erphObjectiveSuggestions(standard, subject || 'tajuk pelajaran');
+  let added = 0;
+  for (const [index, name] of ['objectiveLow', 'objectiveMid', 'objectiveHigh'].entries()) {
+    const field = erphForm.elements[name];
+    if (!field.closest('label').hidden && !field.value.trim()) {
+      field.value = suggestions[index];
+      added += 1;
+    }
+  }
+  erphStatus.textContent = added ? 'Cadangan dimasukkan. Semak objektif dan ubah jika perlu.' : 'Objektif bagi aras yang dipaparkan sudah diisi.';
+  erphStatus.hidden = false;
+};
 function defaultObjectiveCount(group = '') {
   if (/qayyim|batt?uta/i.test(group)) return 1;
   if (/rusyd|khaldun/i.test(group)) return 2;
@@ -400,7 +511,8 @@ function openErph(id) {
     summary.append(term, description);
   }
   erphForm.reset();
-  for (const [name] of [...erphFields, ...erphReviewFields]) {
+  updateErphChoices(row);
+  for (const [name] of erphFields) {
     erphForm.elements[name].value = row.erph?.[name] ?? defaults[name] ?? '';
   }
   const existingCount = row.erph?.objectiveHigh ? 3 : row.erph?.objectiveMid ? 2 : 1;
@@ -445,7 +557,7 @@ function erphCopyContents(row) {
   for (const [label, value] of erphReference(row).details) {
     if (value) lines.push(label + ': ' + value);
   }
-  for (const [name, label] of [...erphFields, ...erphReviewFields]) {
+  for (const [name, label] of erphFields) {
     const input = erphForm.elements[name];
     if (name !== 'objectiveCount' && !input.closest('label').hidden && input.value.trim()) {
       lines.push(label + ': ' + input.value.trim());
@@ -481,7 +593,7 @@ erphForm.onsubmit = event => {
     return;
   }
   const erph = Object.fromEntries([...new FormData(erphForm)].map(([name, value]) => [name, value.trim()]));
-  const updated = records.map(row => row.id === erphSessionId ? {...row, erph} : row);
+  const updated = records.map(row => row.id === erphSessionId ? {...row, erph: {...row.erph, ...erph}} : row);
   try {
     localStorage.setItem(key, JSON.stringify(updated));
     records = updated;
