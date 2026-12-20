@@ -256,6 +256,7 @@ button.calendar-row{width:100%;text-align:left}
 <input name="rph" type="hidden">
 <label>Pautan slaid<input name="slides" type="url" placeholder="https://…"></label>
 <label>Pautan video<input name="video" type="url" placeholder="https://…"></label>
+<label>Nama latihan<input name="workName" type="text" placeholder="Contoh: RBT T2 – Gear dan Takal – Aras Rendah 1"></label>
 <label>Pautan latihan<input name="work" type="url" placeholder="https://…"></label>
 <label id="repeatLabel" hidden><span><input name="repeat" type="checkbox" value="yes"> Ulang setiap minggu hingga akhir sesi 2027</span></label>
 <p id="matchHint" role="status" hidden></p>
@@ -337,7 +338,9 @@ function matchingMaterials(row) {
 function sessionLinks(row) {
   const matches = matchingMaterials(row);
   const material = matches.length === 1 ? matches[0] : undefined;
-  return Object.fromEntries(links.map(([key]) => [key, row[key] || material?.[key] || '']));
+  const available = Object.fromEntries(links.map(([key]) => [key, row[key] || material?.[key] || '']));
+  available.workName = row.work ? row.workName : material?.workName;
+  return available;
 }
 const schoolClock = new Intl.DateTimeFormat('sv-SE', {
   timeZone: 'Asia/Kuala_Lumpur', year: 'numeric', month: '2-digit', day: '2-digit',
@@ -465,7 +468,9 @@ function render(focusId) {
       link.href = availableLinks[field];
       link.target = '_blank';
       link.rel = 'noopener';
-      link.textContent = field === 'video' ? 'Buka Video' : label;
+      link.textContent = field === 'work' && availableLinks.workName
+        ? availableLinks.workName
+        : (field === 'video' ? 'Buka Video' : label);
       actions.append(link);
     }
     const edit = document.createElement('button');
@@ -549,6 +554,7 @@ function updateMatchHint() {
 form.elements.topic.onchange = event => { selectTopic(event.target.value); updateMatchHint(); };
 form.elements.subtopic.onchange = updateMatchHint;
 function fillMaterial(row) {
+  form.elements.workName.value = row.workName ?? '';
   selectTopic(row.topic, row.subtopic || "Seluruh bab / projek");
   for (const [field] of links) {
     form.elements[field].value = row[field] ?? '';
@@ -573,7 +579,7 @@ function renderBank(entries = bankEntries()) {
   const level = rptForm.value;
   const words = bankSearch.value.trim().toLocaleLowerCase('ms-MY').split(/\s+/).filter(Boolean);
   const results = entries.filter(row => {
-    const title = [row.displayName, row.topic, row.subtopic].join(' ').toLocaleLowerCase('ms-MY');
+    const title = [row.displayName, row.workName, row.topic, row.subtopic].join(' ').toLocaleLowerCase('ms-MY');
     return (!bankChapter.value || row.topic === bankChapter.value) && words.every(word => title.includes(word));
   });
   $('bankLevel').textContent = 'Tingkatan ' + level;
@@ -604,7 +610,7 @@ function renderBank(entries = bankEntries()) {
       if (!/^https?:\/\//i.test(row[field])) continue;
       const link = document.createElement('a');
       link.className = 'action';
-      link.textContent = 'Buka ' + label;
+      link.textContent = field === 'work' && row.workName ? row.workName : 'Buka ' + label;
       link.href = row[field];
       link.target = '_blank';
       link.rel = 'noopener';
@@ -709,6 +715,7 @@ function materialForTransfer(item) {
   if (typeof item.displayName === 'string' && item.displayName.trim()) {
     material.displayName = item.displayName.trim();
   }
+  if (typeof item.workName === 'string' && item.workName.trim()) material.workName = item.workName.trim();
   for (const field of bankFields) {
     const value = typeof item[field] === 'string' ? item[field].trim() : '';
     if (value && !/^https?:\/\//i.test(value)) return null;
@@ -867,7 +874,7 @@ async function persistBank(updated) {
   if (!cloudVersion) throw Error('Buka Bank Bahan dan segar semula sambungan Google Sheets dahulu.');
   cloudBusy = true;
   try {
-    const rows = updated.map(row => ({...materialForTransfer(row),id:row.id}));
+    const rows = updated.map(row => ({...materialForTransfer(row), id: row.id, workName: row.workName || ''}));
     const reply = await cloudRequest(cloudConfig, 'write', {version: cloudVersion, rows});
     if (reply.conflict) {
       acceptCloud(reply);
@@ -932,12 +939,13 @@ function setEditorLevel(level) {
   $('materialPicker').hidden = materialMode || levelMaterials.length === 0;
   const picker = $('materialChoice');
   picker.replaceChildren(new Option('Pilih tajuk', ''));
-  for (const material of levelMaterials) picker.add(new Option(material.displayName || topicLabel(material), material.id));
+  for (const material of levelMaterials) picker.add(new Option(material.workName ? topicLabel(material) + ' · ' + material.workName : (material.displayName || topicLabel(material)), material.id));
 }
 $('sessionLevel').onchange = event => {
   if (materialMode || editing) return;
   setEditorLevel(event.target.value);
   for (const [field] of links) form.elements[field].value = '';
+  form.elements.workName.value = '';
   $('error').textContent = '';
   updateMatchHint();
 };
@@ -996,7 +1004,13 @@ $('materialChoice').onchange = event => {
 };
 async function save(updated, focusId) {
   try {
-    if (materialMode) await persistBank(updated);
+    if (materialMode) {
+      const workName = updated.find(row => row.id === focusId)?.workName || '';
+      await persistBank(updated);
+      if ((materials.find(row => row.id === focusId)?.workName || '') !== workName) {
+        throw Error('Kemas kini Apps Script untuk menyimpan nama latihan di Google Sheets.');
+      }
+    }
     else localStorage.setItem(key, JSON.stringify(updated));
   } catch (error) {
     $('error').textContent = materialMode ? 'Bahan belum disimpan. ' + error.message : 'Rekod tidak dapat disimpan pada pelayar ini.';
