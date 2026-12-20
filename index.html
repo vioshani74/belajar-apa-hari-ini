@@ -213,6 +213,14 @@ button.calendar-row{width:100%;text-align:left}
 <p id="bankCloudStatus" role="status" hidden></p>
 <div class="actions"><button id="newMaterial" class="primary">+ Tambah bahan</button><button id="closeBank">Tutup</button></div>
 </dialog>
+<dialog id="renameMaterialDialog" aria-labelledby="renameMaterialTitle">
+<form id="renameMaterialForm">
+<h2 id="renameMaterialTitle">Tukar nama bahan</h2>
+<label>Nama bahan<input name="displayName" required></label>
+<p id="renameMaterialError" role="alert" hidden></p>
+<div class="actions"><button class="primary" type="submit">Simpan</button><button type="button" id="cancelRenameMaterial">Batal</button></div>
+</form>
+</dialog>
 <dialog id="postponeDialog" aria-labelledby="postponeTitle">
 <form id="postponeForm">
 <h2 id="postponeTitle">Tunda PdPc</h2>
@@ -565,7 +573,7 @@ function renderBank(entries = bankEntries()) {
   const level = rptForm.value;
   const words = bankSearch.value.trim().toLocaleLowerCase('ms-MY').split(/\s+/).filter(Boolean);
   const results = entries.filter(row => {
-    const title = [row.topic, row.subtopic].join(' ').toLocaleLowerCase('ms-MY');
+    const title = [row.displayName, row.topic, row.subtopic].join(' ').toLocaleLowerCase('ms-MY');
     return (!bankChapter.value || row.topic === bankChapter.value) && words.every(word => title.includes(word));
   });
   $('bankLevel').textContent = 'Tingkatan ' + level;
@@ -589,7 +597,7 @@ function renderBank(entries = bankEntries()) {
     item.className = 'bank-item';
     item.dataset.level = level;
     const title = document.createElement('strong');
-    title.textContent = row.subtopic || 'Seluruh bab / projek';
+    title.textContent = row.displayName || row.subtopic || 'Seluruh bab / projek';
     const primary = document.createElement('div');
     primary.className = 'actions bank-primary';
     for (const [field, label] of links) {
@@ -610,7 +618,11 @@ function renderBank(entries = bankEntries()) {
     const edit = document.createElement('button');
     edit.textContent = 'Ubah';
     edit.onclick = () => openEditor(row, true);
-    actions.append(use, edit);
+    const rename = document.createElement('button');
+    rename.type = 'button';
+    rename.textContent = 'Tukar nama';
+    rename.onclick = () => openMaterialRename(row);
+    actions.append(use, edit, rename);
     item.append(title);
     if (primary.childElementCount) item.append(primary);
     item.append(actions);
@@ -636,6 +648,54 @@ bankChapter.onchange = () => {
   bankSearch.value = '';
   renderBank();
 };
+const renameMaterialDialog = $('renameMaterialDialog');
+const renameMaterialForm = $('renameMaterialForm');
+const renameMaterialName = renameMaterialForm.elements.displayName;
+const renameMaterialError = $('renameMaterialError');
+const renameMaterialSubmit = renameMaterialForm.querySelector('[type="submit"]');
+let renameMaterialId;
+function openMaterialRename(row) {
+  renameMaterialId = row.id;
+  renameMaterialName.value = row.displayName || row.subtopic || 'Seluruh bab / projek';
+  renameMaterialName.setCustomValidity('');
+  renameMaterialError.hidden = true;
+  renameMaterialDialog.showModal();
+  renameMaterialName.select();
+}
+renameMaterialName.oninput = () => renameMaterialName.setCustomValidity('');
+$('cancelRenameMaterial').onclick = () => renameMaterialDialog.close();
+renameMaterialDialog.oncancel = event => {
+  if (renameMaterialSubmit.disabled) event.preventDefault();
+};
+renameMaterialForm.onsubmit = async event => {
+  event.preventDefault();
+  if (renameMaterialSubmit.disabled) return;
+  const displayName = renameMaterialName.value.trim();
+  if (!displayName) {
+    renameMaterialName.setCustomValidity('Masukkan nama bahan.');
+    renameMaterialName.reportValidity();
+    return;
+  }
+  renameMaterialError.hidden = true;
+  renameMaterialSubmit.disabled = true;
+  $('cancelRenameMaterial').disabled = true;
+  try {
+    if (!materials.some(row => row.id === renameMaterialId)) throw Error('Bahan ini sudah tiada dalam Bank Bahan.');
+    await persistBank(materials.map(row => row.id === renameMaterialId ? {...row, displayName} : row));
+    if (materials.find(row => row.id === renameMaterialId)?.displayName !== displayName) {
+      throw Error('Kemas kini kod Apps Script untuk menyimpan nama bahan di Google Sheets.');
+    }
+    renameMaterialDialog.close();
+    render(selectedClass?.id);
+    showBank();
+  } catch (error) {
+    renameMaterialError.textContent = error.message;
+    renameMaterialError.hidden = false;
+  } finally {
+    renameMaterialSubmit.disabled = false;
+    $('cancelRenameMaterial').disabled = false;
+  }
+};
 const bankFile = $('bankFile');
 const bankFields = links.map(([field]) => field);
 function materialForTransfer(item) {
@@ -646,6 +706,9 @@ function materialForTransfer(item) {
     level, topic: item.topic.trim(),
     subtopic: typeof item.subtopic === 'string' && item.subtopic.trim() ? item.subtopic.trim() : 'Seluruh bab / projek'
   };
+  if (typeof item.displayName === 'string' && item.displayName.trim()) {
+    material.displayName = item.displayName.trim();
+  }
   for (const field of bankFields) {
     const value = typeof item[field] === 'string' ? item[field].trim() : '';
     if (value && !/^https?:\/\//i.test(value)) return null;
@@ -869,7 +932,7 @@ function setEditorLevel(level) {
   $('materialPicker').hidden = materialMode || levelMaterials.length === 0;
   const picker = $('materialChoice');
   picker.replaceChildren(new Option('Pilih tajuk', ''));
-  for (const material of levelMaterials) picker.add(new Option(topicLabel(material), material.id));
+  for (const material of levelMaterials) picker.add(new Option(material.displayName || topicLabel(material), material.id));
 }
 $('sessionLevel').onchange = event => {
   if (materialMode || editing) return;
@@ -975,7 +1038,7 @@ form.onsubmit = event => {
   const level = editor.dataset.level;
   const repeat = values.repeat === 'yes';
   delete values.repeat;
-  const row = materialMode ? {...values,id,level} : {...editing,...values,id,level,date:selectedDate};
+  const row = materialMode ? {...editing,...values,id,level} : {...editing,...values,id,level,date:selectedDate};
   const entries = materialMode ? materials : records;
   if (materialMode || editing) {
     save([...entries.filter(item => item.id !== id), row], id);
