@@ -1,13 +1,17 @@
 const cachePrefix = 'belajar-pdpc-';
 const scope = self.registration.scope;
 const scopedPrefix = cachePrefix + scope + ':';
-const cacheName = scopedPrefix + 'belajar-pdpc-3bb71419ca-kad-klik';
+const cacheName = scopedPrefix + 'belajar-pdpc-pautan-erph-v1';
 const shell = new URL('index.html', scope).href;
 const assets = ['index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png',
   'icon-maskable.png', 'apple-touch-icon.png'].map(path => new URL(path, scope).href);
 
 self.addEventListener('install', event => {
-  event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(assets)).then(() => self.skipWaiting()));
+  event.waitUntil(caches.open(cacheName).then(async cache => {
+    await cache.add(shell);
+    await Promise.allSettled(assets.filter(url => url !== shell).map(url => cache.add(url)));
+    await self.skipWaiting();
+  }));
 });
 
 self.addEventListener('activate', event => {
